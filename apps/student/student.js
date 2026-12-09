@@ -1,0 +1,10 @@
+(()=>{'use strict';const token=location.hash.slice(1),status=document.getElementById('status'),form=document.getElementById('worksheet');let worksheet;
+async function api(body){const r=await fetch('/student-api/worksheet',{method:'POST',headers:{'Content-Type':'application/json','X-Worksheet-Token':token},body:JSON.stringify(body)});const data=await r.json();if(!r.ok)throw new Error(data.error||'Request failed.');return data;}
+function done(){form.replaceChildren();status.textContent='Your worksheet has been submitted. Your teacher will review the results.';}
+api({}).then(data=>{if(data.submitted){done();return;}worksheet=data;document.querySelector('h1').textContent=data.title;status.textContent='This link is assigned to one student. Submit only your own work. Answers are final when submitted; keep this page open until confirmation.';
+for(const q of data.questions){const group=document.createElement('fieldset'),legend=document.createElement('legend');legend.textContent=q.prompt+' ('+q.points+' points)';group.append(legend);
+if(q.kind==='choice')q.options.forEach((option,i)=>{const label=document.createElement('label'),radio=document.createElement('input');radio.type='radio';radio.name=q.id;radio.value=String(i);label.append(radio,document.createTextNode(' '+option));group.append(label);});else{const text=document.createElement('textarea');text.name=q.id;text.maxLength=12000;text.setAttribute('aria-label',q.prompt);group.append(text);}form.append(group);}
+const button=document.createElement('button');button.type='submit';button.textContent='Submit worksheet';form.append(button);
+}).catch(error=>status.textContent=error.message);
+form.addEventListener('submit',async event=>{event.preventDefault();const button=form.querySelector('button');button.disabled=true;const values=new FormData(form),answers={};for(const q of worksheet.questions){const value=values.get(q.id);answers[q.id]=q.kind==='choice'?(value===null?null:Number(value)):String(value||'');}try{await api({submit:true,answers});done();}catch(error){status.textContent=error.message;button.disabled=false;}});
+})();

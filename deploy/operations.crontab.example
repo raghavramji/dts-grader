@@ -1,0 +1,10 @@
+# TEMPLATE ONLY: not installed or active. Use an approved always-on operations host.
+# The staging scripts load .env.staging and .env.operations from the repository.
+# For production, supply an operations-only DATABASE URL and server Storage key
+# in a dedicated protected environment. Never put owner credentials in the API.
+# Configure BACKUP_DIRECTORY on durable storage and copy completed encrypted files
+# to an approved off-site destination before treating this as a backup schedule.
+# Configure the scheduler to notify an operator on nonzero exit / missing runs.
+30 2 * * * cd /opt/dts-grader && npm run ops:backup && npm run ops:cleanup
+*/15 * * * * cd /opt/dts-grader && npm run ops:health
+15 3 * * * cd /opt/dts-grader && npm run ops:audit-storage

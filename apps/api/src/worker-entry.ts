@@ -1,0 +1,12 @@
+import {database} from './db.js';
+import {store} from './storage.js';
+import {startWorker} from './worker.js';
+if(process.env.APP_MODE!=='production')throw new Error('The local demo already runs its worker inside npm run dev. Set APP_MODE=production for a separate worker.');
+for(const key of ['SUPABASE_URL','SUPABASE_SECRET_KEY'])if(!process.env[key])throw new Error(`Configure ${key} before starting the worker.`);
+if(!process.env.WORKER_DATABASE_URL)throw new Error('Set WORKER_DATABASE_URL to the dts_worker role connection.');
+if(!process.env.ANTHROPIC_API_KEY||!process.env.ANTHROPIC_MODEL)throw new Error('Configure the live model before running the production worker.');
+const db=await database(process.env.WORKER_DATABASE_URL);
+const role=(await db.query('select current_user as name,rolsuper,rolbypassrls from pg_roles where rolname=current_user')).rows[0];
+if(role.name!=='dts_worker'||role.rolsuper||role.rolbypassrls)throw new Error('WORKER_DATABASE_URL must use dts_worker.');
+const stop=startWorker(db,store(),false);console.log('DTS grading worker running.');
+async function shutdown(){await stop();await db.close();process.exit(0);}process.on('SIGINT',()=>void shutdown());process.on('SIGTERM',()=>void shutdown());
