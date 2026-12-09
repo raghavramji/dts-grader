@@ -5,6 +5,7 @@ import type {Store} from './storage.js';
 import {hash,json} from './domain.js';
 import {extractionSchema,extractionPrompt,scoreMcq,parseModelJson} from '../../../packages/grading/pipeline.js';
 import {runScanBatch} from './scans.js';
+import {gradeDigital} from './digital-grade.js';
 
 export class ModelError extends Error{constructor(public code:string,public retryable:boolean){super(code);}}
 export async function callModel(content:unknown,system:string,maxTokens:number){
@@ -32,6 +33,7 @@ export async function runJob(db:DB,storage:Store,demo:boolean,model:typeof callM
   const heartbeat=setInterval(()=>{void db.query("update app.jobs set lease_until=now()+interval '180 seconds' where id=$1 and lease_token=$2 and status='running' and lease_until>now()",[job.id,token]).catch(()=>{});},30000);
   try{
     const submission=(await db.query('select * from app.submissions where id=$1 and organization_id=$2',[job.submission_id,job.organization_id])).rows[0];
+    if(submission.source==='digital'){await gradeDigital(db,job,submission,token,simulated,model);return true;}
     const rubric=(await db.query('select definition from app.rubrics where id=$1',[job.rubric_id])).rows[0].definition;
     const bytes=await storage.get(submission.object_key);if(hash(bytes)!==submission.sha256)throw new ModelError('worksheet_checksum_mismatch',false);
     let extracted=job.checkpoint;

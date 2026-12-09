@@ -270,6 +270,37 @@ test('class enrollment, scoped grading, reports, publication, and former student
     assert.equal((await request('/v1/classes/'+id+'/report')).data.totals.saved_results,2);
   }finally{server=original;}
 });
+test('digital builder saves arbitrary questions, private links, immutable evidence and shared class grades',async()=>{
+ const roleDB=(role:string):DB=>({embedded:db.embedded,close:async()=>{},query:(q,v)=>db.transaction(async tx=>{await tx.query('set local role '+role);return tx.query(q,v);}),transaction:fn=>db.transaction(async tx=>{await tx.query('set local role '+role);return fn(tx);})});
+ const original=server;server=createApp(roleDB('dts_api'),storage,{demo:true,siteId:'',secret:''});
+ try{
+  const roster=(await request('/v1/students')).data.items,cls=(await request('/v1/classes',{name:'Digital class'})).data;
+  await request('/v1/classes/'+cls.id+'/enrollments',{expected_revision:0,changes:roster.slice(0,2).map((s:any)=>({student_id:s.id,active:true}))});
+  const definition={title:'Custom worksheet',questions:[{id:'one',kind:'choice',prompt:'Pick first',options:['First','Second'],correct:0,points:2},{id:'two',kind:'choice',prompt:'Pick second',options:['First','Second','Third'],correct:1,points:3},{id:'three',kind:'written',prompt:'Explain saving',criteria:'PRIVATE criteria',points:4},{id:'four',kind:'written',prompt:'Give a goal',criteria:'A specific goal',points:1}]};
+  assert.equal((await request('/v1/forms',{...definition,questions:[definition.questions[0],definition.questions[0]]})).status,422);
+  const published=await request('/v1/forms',definition);assert.equal(published.status,200);const id=published.data.id;
+  const assigned=(await request('/v1/forms/'+id+'/assign',{class_id:cls.id})).data;assert.equal(assigned.links.length,2);
+  const token=assigned.links[0].path.split('#')[1],headers={'x-worksheet-token':token};
+  const studentForm=await request('/student-api/worksheet',{},headers);assert.equal(studentForm.status,200);assert.equal(studentForm.data.questions.length,4);assert.ok(!JSON.stringify(studentForm.data).includes('correct'));assert.ok(!JSON.stringify(studentForm.data).includes('PRIVATE'));
+  assert.equal((await request('/student-api/worksheet',{submit:true,student_id:otherStudent,answers:{}},headers)).status,422);
+  assert.equal((await request('/student-api/worksheet',{submit:true,answers:{one:99}},headers)).status,422);
+  const answers={one:0,two:1,three:'I save 20%.',four:'College'};
+  assert.equal((await request('/student-api/worksheet',{submit:true,answers},headers)).status,200);
+  assert.equal((await request('/student-api/worksheet',{submit:true,answers:{one:1}},headers)).data.submitted,true);
+  while(await runJob(roleDB('dts_worker'),storage,true)){}
+  const f=(await request('/v1/forms/'+id)).data,recipient=f.recipients.find((r:any)=>r.student_id===assigned.links[0].student_id);
+  const detail=(await request('/v1/submissions/'+recipient.submission_id)).data;assert.equal(detail.source,'digital');assert.deepEqual(detail.digital_response.answers,answers);assert.equal(detail.results.length,1);assert.equal(detail.results[0].mcq_score,5);assert.equal(detail.results[0].frq_max,5);assert.equal(detail.results[0].questions.length,4);
+  assert.equal((await request('/v1/classes/'+cls.id+'/report')).data.totals.saved_results,1);
+  assert.equal((await request('/v1/submissions/'+detail.id+'/regrade',{})).status,202);while(await runJob(roleDB('dts_worker'),storage,true)){}assert.equal((await request('/v1/submissions/'+detail.id)).data.results.length,2);
+  const second=f.recipients.find((r:any)=>!r.submission_id),secondToken=assigned.links[1].path.split('#')[1];
+  assert.equal((await request('/v1/form-recipients/'+second.id+'/access',{revoke:true})).status,200);
+  assert.equal((await request('/student-api/worksheet',{}, {'x-worksheet-token':secondToken})).status,404);
+  const reissued=(await request('/v1/form-recipients/'+second.id+'/access',{revoke:false})).data.path.split('#')[1];
+  await db.query("update app.form_recipients set expires_at=now()-interval '1 second' where id=$1",[second.id]);assert.equal((await request('/student-api/worksheet',{}, {'x-worksheet-token':reissued})).status,404);
+  assert.equal((await secure('/v1/forms/'+id,undefined,'4',otherOrg)).status,404);
+  await assert.rejects(db.query('update app.form_versions set title=$1 where id=$2',['Changed',id]),/immutable/);
+ }finally{server=original;}
+});
 test('local database persists across process connections',async()=>{
   await mkdir('.data',{recursive:true});const parent=path.resolve('.data'),directory=await mkdtemp(path.join(parent,'dts-persistence-'));
   try{let local=await database(undefined,directory);await local.query('create table evidence(value text)');await local.query('insert into evidence values($1)',['persisted']);await local.close();local=await database(undefined,directory);assert.equal((await local.query('select value from evidence')).rows[0].value,'persisted');await local.close();}

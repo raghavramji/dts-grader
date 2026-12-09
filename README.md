@@ -68,3 +68,4 @@ The API, worker, WordPress plugin, and schema live in this repo but have separat
 To test real handwritten names without Supabase, opt into `LOCAL_AI_MODE=live` with a server-side provider key and model. This sends worksheet pages to the provider and may incur charges; the default local mode remains simulated.
 
 See [implementation status](docs/implementation-status.md) for remaining production verification and deliberately deferred features.
+- Digital form builder: configurable multiple-choice/written questions, immutable published copies, private class assignment links, and shared student result history. See [digital forms](docs/digital-forms.md).

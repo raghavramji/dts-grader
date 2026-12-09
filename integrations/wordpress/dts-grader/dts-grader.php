@@ -48,8 +48,8 @@ function dts_grader_proxy(WP_REST_Request $request) {
     $method = $request->get_method();
     $uuid = '[a-f0-9-]{36}';
     $allowed = $method === 'GET'
-        ? '~\A(?:me|rubrics|students|gradebook|export|classes(?:/' . $uuid . '(?:/(?:report|export))?)?|submissions/' . $uuid . '(?:/file)?|scan-batches(?:/' . $uuid . '(?:/pages/' . $uuid . ')?)?)\z~'
-        : '~\A(?:classes(?:/' . $uuid . '(?:/enrollments)?)?|students(?:/' . $uuid . ')?|submissions|submissions/' . $uuid . '/(?:publish|revise|regrade|student)|imports/preview|imports/' . $uuid . '/commit|scan-batches(?:/' . $uuid . '/confirm)?)\z~';
+        ? '~\A(?:forms(?:/' . $uuid . ')?|me|rubrics|students|gradebook|export|classes(?:/' . $uuid . '(?:/(?:report|export))?)?|submissions/' . $uuid . '(?:/file)?|scan-batches(?:/' . $uuid . '(?:/pages/' . $uuid . ')?)?)\z~'
+        : '~\A(?:forms(?:/' . $uuid . '/assign)?|form-recipients/' . $uuid . '/access|classes(?:/' . $uuid . '(?:/enrollments)?)?|students(?:/' . $uuid . ')?|submissions|submissions/' . $uuid . '/(?:publish|revise|regrade|student)|imports/preview|imports/' . $uuid . '/commit|scan-batches(?:/' . $uuid . '/confirm)?)\z~';
     if (!preg_match($allowed, $route)) { return new WP_Error('dts_route', 'Unknown grading route.', array('status' => 404)); }
     $body = $method === 'GET' ? '' : $request->get_body();
     $limit = $route === 'scan-batches' ? 32 * 1024 * 1024 : 8 * 1024 * 1024;

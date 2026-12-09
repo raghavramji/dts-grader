@@ -14,6 +14,7 @@ export const scoreInput = z.object({
 export class Problem extends Error { constructor(public status: number, message: string) { super(message); } }
 export const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 export const json = (value: unknown) => JSON.stringify(value);
+export const canonicalJson = (value:any):string => JSON.stringify(value,(_key,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);
 export type Actor = { id: string; name: string; organization_id: string; organization_name: string; role: string };
 export function can(actor: Actor, operation: 'read'|'submit'|'review'|'admin') {
   const allowed = { read: ['viewer','staff','reviewer','admin'], submit: ['staff','reviewer','admin'], review: ['reviewer','admin'], admin: ['admin'] };

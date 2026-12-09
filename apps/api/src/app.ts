@@ -10,6 +10,7 @@ import {audit,can,csvCell,hash,json,Problem,scoreInput,scoped,studentInput,uuid,
 import {rubrics} from '../../../packages/grading/rubrics.js';
 import {importInput,prepareImport,type ImportRow} from './imports.js';
 import {scanRoutes} from './scans.js';
+import {formRoutes,studentFormRoutes} from './forms.js';
 import {classRoutes,checkClassStudent,ownClass} from './classes.js';
 export type AppOptions={demo:boolean;siteId:string;secret:string;dashboard?:string;simulated?:boolean};
 const modules=Object.keys(rubrics);
@@ -27,6 +28,10 @@ export function createApp(db:DB,storage:Store,options:AppOptions){
   });
   const verify=(req:any,_res:any,buf:Buffer)=>{req.rawBody=buf.toString('utf8');};
   const normalJson=express.json({limit:'8mb',verify}),scanJson=express.json({limit:'32mb',verify});
+  app.use('/student-api',express.json({limit:'128kb'}));
+  studentFormRoutes(app,db,options.simulated??options.demo);
+  app.get('/worksheet',(_req,res)=>res.sendFile(path.resolve('apps/student/index.html')));
+  app.use('/worksheet-assets',express.static(path.resolve('apps/student')));
   app.use((req,res,next)=>(req.method==='POST'&&req.path==='/v1/scan-batches'?scanJson:normalJson)(req,res,next));
   app.get('/health',(_req,res)=>res.json({status:'ok',mode:options.demo?'demo':'production'}));
   const limits=new Map<string,{start:number;count:number}>();
@@ -44,6 +49,7 @@ export function createApp(db:DB,storage:Store,options:AppOptions){
   };
   const simulated=options.simulated??options.demo;
   scanRoutes(app,db,storage,simulated);
+  formRoutes(app,db,options.demo);
   classRoutes(app,db);
   route('get','/v1/me','read',async(_tx,actor)=>({...actor,demo:options.demo,simulated,grading_available:simulated||Boolean(process.env.ANTHROPIC_API_KEY&&process.env.ANTHROPIC_MODEL)}));
   route('get','/v1/rubrics','read',async()=>({items:modules.map(code=>({code,name:rubrics[code].name,frq_max:rubrics[code].frqMax,version:1}))}));
@@ -116,10 +122,11 @@ export function createApp(db:DB,storage:Store,options:AppOptions){
     return {content_type:s.content_type,name:s.original_name,data:(await storage.get(s.object_key)).toString('base64')};
   });
   route('post','/v1/submissions/:id/regrade','review',async(tx,actor,req,res)=>{
-    const s=await ownSubmission(tx,actor,String(req.params.id),true);if(!s.object_key)throw new Problem(422,'Regrading requires the original worksheet.');
+    const s=await ownSubmission(tx,actor,String(req.params.id),true);if(!s.object_key&&!s.digital_response)throw new Problem(422,'Regrading requires the original worksheet.');
     if(!simulated&&(!process.env.ANTHROPIC_API_KEY||!process.env.ANTHROPIC_MODEL))throw new Problem(503,'Live grading is not configured.');
     if((await tx.query("select id from app.jobs where submission_id=$1 and organization_id=$2 and status in ('queued','running','retry_wait')",[s.id,actor.organization_id])).rows.length)throw new Problem(409,'A grading job is already active.');
-    const id=randomUUID();await tx.query('insert into app.jobs(id,organization_id,submission_id,rubric_id,simulated) values($1,$2,$3,$4,$5)',[id,actor.organization_id,s.id,s.module_code+'-v1',simulated]);await audit(tx,actor,'submission.regrade_requested',s.id);res.status(202);return {id};
+    const rubricId=s.digital_response?(await tx.query('select rubric_id from app.form_versions where id=$1 and organization_id=$2',[s.digital_response.form_id,actor.organization_id])).rows[0].rubric_id:s.module_code+'-v1';
+    const id=randomUUID();await tx.query('insert into app.jobs(id,organization_id,submission_id,rubric_id,simulated) values($1,$2,$3,$4,$5)',[id,actor.organization_id,s.id,rubricId,simulated]);await audit(tx,actor,'submission.regrade_requested',s.id);res.status(202);return {id};
   });
   route('post','/v1/submissions/:id/publish','review',async(tx,actor,req)=>{
     const input=z.object({result_id:uuid,expected_published_id:uuid.nullable()}).parse(req.body),s=await ownSubmission(tx,actor,String(req.params.id),true);
