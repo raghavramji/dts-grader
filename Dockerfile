@@ -15,6 +15,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /app/build ./build
 COPY apps/student ./apps/student
+COPY supabase/prod-ca-2021.crt ./supabase/prod-ca-2021.crt
 USER node
 EXPOSE 3100
 CMD ["node", "build/apps/api/src/server.js"]

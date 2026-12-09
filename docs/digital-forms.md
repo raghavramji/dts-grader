@@ -39,11 +39,11 @@ are served by the backend, not the staff-only WordPress proxy. Serve these
 paths without shared caching or request-header/body logging. The Docker image
 includes student assets. Never put service keys into student pages.
 
-Apply migration 006 on Supabase before deploying this version. It adds form
+Migration 006 is applied and the digital workflow is verified on Supabase staging.
+Apply migrations through 007 before deploying this version. Migration 006 adds form
 and recipient tables, digital evidence on submissions, tenant policies, and a
 restricted token-lookup function callable only by the backend role. Existing
-scanned submissions are unchanged. This feature has not yet been migrated or
-verified on the hosted staging project.
+scanned submissions are unchanged. See backend-operations.md for verification.
 
 ## Boundaries
 
@@ -54,7 +54,6 @@ automatic link delivery. Publishing edited content creates a separate copy;
 there is no grouped version-history UI yet. Assignments snapshot enrolled
 recipients. Newly enrolled students can receive links by assigning again.
 
-The recipient endpoint has a process-local throttle; a shared limiter is needed
-for a multi-instance deployment. Live grading quality and the deployed student
+The recipient endpoint now uses a shared PostgreSQL limiter. Live grading quality and the deployed student
 page/WordPress flow still require staging validation. No deployment or paid
 provider calls are performed by the automated tests.

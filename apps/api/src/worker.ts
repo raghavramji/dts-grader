@@ -8,12 +8,12 @@ import {runScanBatch} from './scans.js';
 import {gradeDigital} from './digital-grade.js';
 
 export class ModelError extends Error{constructor(public code:string,public retryable:boolean){super(code);}}
-export async function callModel(content:unknown,system:string,maxTokens:number){
+export async function callModel(content:unknown,system:string,maxTokens:number,onResponse?:(raw:any)=>void){
   if(!process.env.ANTHROPIC_API_KEY||!process.env.ANTHROPIC_MODEL)throw new ModelError('provider_not_configured',false);
   const response=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',signal:AbortSignal.timeout(60000),headers:{'Content-Type':'application/json','x-api-key':process.env.ANTHROPIC_API_KEY!,'anthropic-version':'2023-06-01'},
     body:json({model:process.env.ANTHROPIC_MODEL,max_tokens:maxTokens,system,messages:[{role:'user',content}]})});
   if(!response.ok)throw new ModelError('provider_'+response.status,response.status===429||response.status>=500);
-  const raw:any=await response.json();if(raw.stop_reason==='max_tokens')throw new ModelError('model_output_truncated',true);
+  const raw:any=await response.json();onResponse?.(raw);if(raw.stop_reason==='max_tokens')throw new ModelError('model_output_truncated',true);
   const text=(raw.content??[]).filter((b:any)=>b.type==='text').map((b:any)=>b.text).join('');
   let parsed;try{parsed=parseModelJson(text);}catch{throw new ModelError('invalid_model_json',true);}
   return {data:parsed,raw,request_id:response.headers.get('request-id')};

@@ -19,6 +19,8 @@ import {Duplex} from 'node:stream';
 import {PDFDocument} from 'pdf-lib';
 import {runScanBatch,parseScan} from '../apps/api/src/scans.js';
 import {matchIdentity} from '../packages/grading/identity.js';
+import {encryptedBackup,verifyEncryptedBackup} from '../packages/operations/backup.js';
+import {validateUpload} from '../apps/api/src/upload-validation.js';
 let db:DB,base:string,secureBase:string,server:any,secureServer:any,otherOrg:string,otherStudent:string,student:string;
 const secret='unit-test-secret-at-least-thirty-two-characters',files=new Map<string,Buffer>();
 const storage:Store={async put(k,b){if(files.has(k))throw new Error('duplicate');files.set(k,b);},async get(k){const b=files.get(k);if(!b)throw new Error('missing file');return b;},async remove(k){files.delete(k);}};
@@ -52,8 +54,8 @@ before(async()=>{
   for(const [subject,org,role]of [['2',demoOrg,'admin'],['3',demoOrg,'viewer'],['4',otherOrg,'admin']]){
     const id=randomUUID();await db.query('insert into app.users(id,name,site_id,subject) values($1,$2,$3,$4)',[id,'Staff '+subject,'unit-site',subject]);await db.query('insert into app.memberships(organization_id,user_id,role) values($1,$2,$3)',[org,id,role]);
   }
-  server=createApp(db,storage,{demo:true,siteId:'',secret:''});base='http://local.test';
-  secureServer=createApp(db,storage,{demo:false,siteId:'unit-site',secret});secureBase='http://secure.test';
+  server=createApp(db,storage,{demo:true,rateLimits:{read:10000,write:10000},siteId:'',secret:''});base='http://local.test';
+  secureServer=createApp(db,storage,{demo:false,rateLimits:{read:10000,write:10000},siteId:'unit-site',secret});secureBase='http://secure.test';
 });
 after(async()=>{await db.close();});
 test('roster generates stable IDs and never merges duplicate names',async()=>{
@@ -211,7 +213,7 @@ test('restricted API and worker roles save a complete class and retrieve every s
     query:(q,v)=>db.transaction(async tx=>{await tx.query('set local role '+role);return tx.query(q,v);}),
     transaction:fn=>db.transaction(async tx=>{await tx.query('set local role '+role);return fn(tx);})});
   const apiDB=roleDB('dts_api'),workerDB=roleDB('dts_worker'),originalServer=server;
-  server=createApp(apiDB,storage,{demo:true,siteId:'',secret:''});
+  server=createApp(apiDB,storage,{demo:true,rateLimits:{read:10000,write:10000},siteId:'',secret:''});
   try{
     const bytes=await classPdf(7),created=await request('/v1/scan-batches',{module_code:'G1',file:{name:'restricted-class.pdf',data:bytes.toString('base64')}},{'Idempotency-Key':randomUUID()});
     assert.equal(created.status,202);await runScanBatch(workerDB,storage,undefined,true);
@@ -235,7 +237,7 @@ test('restricted API and worker roles save a complete class and retrieve every s
 });
 test('class enrollment, scoped grading, reports, publication, and former students work with restricted roles',async()=>{
   const roleDB=(role:string):DB=>({embedded:db.embedded,close:async()=>{},query:(q,v)=>db.transaction(async tx=>{await tx.query('set local role '+role);return tx.query(q,v);}),transaction:fn=>db.transaction(async tx=>{await tx.query('set local role '+role);return fn(tx);})});
-  const original=server;server=createApp(roleDB('dts_api'),storage,{demo:true,siteId:'',secret:''});
+  const original=server;server=createApp(roleDB('dts_api'),storage,{demo:true,rateLimits:{read:10000,write:10000},siteId:'',secret:''});
   try{
     const created=await request('/v1/classes',{name:'Class A',term:'Fall 2026'});assert.equal(created.status,200);const id=created.data.id;
     const roster=(await request('/v1/students')).data.items;
@@ -272,7 +274,7 @@ test('class enrollment, scoped grading, reports, publication, and former student
 });
 test('digital builder saves arbitrary questions, private links, immutable evidence and shared class grades',async()=>{
  const roleDB=(role:string):DB=>({embedded:db.embedded,close:async()=>{},query:(q,v)=>db.transaction(async tx=>{await tx.query('set local role '+role);return tx.query(q,v);}),transaction:fn=>db.transaction(async tx=>{await tx.query('set local role '+role);return fn(tx);})});
- const original=server;server=createApp(roleDB('dts_api'),storage,{demo:true,siteId:'',secret:''});
+ const original=server;server=createApp(roleDB('dts_api'),storage,{demo:true,rateLimits:{read:10000,write:10000},siteId:'',secret:''});
  try{
   const roster=(await request('/v1/students')).data.items,cls=(await request('/v1/classes',{name:'Digital class'})).data;
   await request('/v1/classes/'+cls.id+'/enrollments',{expected_revision:0,changes:roster.slice(0,2).map((s:any)=>({student_id:s.id,active:true}))});
@@ -300,6 +302,45 @@ test('digital builder saves arbitrary questions, private links, immutable eviden
   assert.equal((await secure('/v1/forms/'+id,undefined,'4',otherOrg)).status,404);
   await assert.rejects(db.query('update app.form_versions set title=$1 where id=$2',['Changed',id]),/immutable/);
  }finally{server=original;}
+});
+test('signing-secret rotation accepts a live overlap and rejects an expired previous secret',async()=>{
+ const original=secureServer,oldSecret='previous-signing-secret-at-least-thirty-two-characters';
+ const headers=()=>{const h=signed('/v1/me');return {...h,'x-dts-signature':signature(oldSecret,'GET','/v1/me',h['x-dts-time'],h['x-dts-nonce'],'2',demoOrg,'')};};
+ try{
+  secureServer=createApp(db,storage,{demo:false,siteId:'unit-site',secret,previousSecret:oldSecret,previousSecretExpiresAt:Date.now()+60000});assert.equal((await fetch(secureBase+'/v1/me',{headers:headers()})).status,200);
+  secureServer=createApp(db,storage,{demo:false,siteId:'unit-site',secret,previousSecret:oldSecret,previousSecretExpiresAt:Date.now()-1});assert.equal((await fetch(secureBase+'/v1/me',{headers:headers()})).status,401);
+ }finally{secureServer=original;}
+});
+test('concurrent digital submits and workers create one attempt and one result',async()=>{
+ const cls=(await request('/v1/classes',{name:'Concurrent class'})).data;
+ await request('/v1/classes/'+cls.id+'/enrollments',{expected_revision:0,changes:[{student_id:student,active:true}]});
+ const form=(await request('/v1/forms',{title:'Concurrent worksheet',questions:[{id:'choice',kind:'choice',prompt:'Pick A',options:['A','B'],correct:0,points:2}]})).data;
+ const assignment=(await request('/v1/forms/'+form.id+'/assign',{class_id:cls.id})).data,token=assignment.links[0].path.split('#')[1];
+ const results=await Promise.all(Array.from({length:5},()=>request('/student-api/worksheet',{submit:true,answers:{choice:0}},{'x-worksheet-token':token})));assert.ok(results.every(r=>r.status===200));
+ const rows=(await db.query('select id from app.submissions where class_id=$1',[cls.id])).rows;assert.equal(rows.length,1);
+ await Promise.all(Array.from({length:4},()=>runJob(db,storage,true)));
+ const grades=(await db.query('select mcq_score from app.results where submission_id=$1',[rows[0].id])).rows;assert.equal(grades.length,1);assert.equal(grades[0].mcq_score,2);
+});
+test('shared request counters enforce one quota across connections',async()=>{
+ const key=hash(randomUUID());assert.equal((await db.query('select app.consume_request($1,2) as ok',[key])).rows[0].ok,true);assert.equal((await db.query('select app.consume_request($1,2) as ok',[key])).rows[0].ok,true);assert.equal((await db.query('select app.consume_request($1,2) as ok',[key])).rows[0].ok,false);
+});
+test('remote database connections fail closed without certificate verification',async()=>{
+ await assert.rejects(database('postgresql://test:placeholder@database.invalid/test?sslmode=require'),/verify-full/);
+});
+test('single uploads reject corrupt PDFs and excessive image dimensions',async()=>{
+ await assert.rejects(validateUpload(Buffer.from('%PDF-broken'),'application/pdf'),/PDF/);
+ const huge=Buffer.from(png,'base64');huge.writeUInt32BE(100000,16);await assert.rejects(validateUpload(huge,'image/png'),/dimensions/);
+ await validateUpload(await classPdf(2),'application/pdf');
+});
+test('encrypted full backup restores digital and scanned evidence and rejects a wrong key',async()=>{
+ await mkdir('.data',{recursive:true});
+ const root=await mkdtemp(path.resolve('.data/backup-test-'));
+ try{
+  const key='ab'.repeat(32),backup=await encryptedBackup(db,storage,key,root,'dts-private',[...files.keys()]);
+  assert.ok(!(await readFile(backup.file)).includes(Buffer.from('Jordan Ellis')));
+  await assert.rejects(verifyEncryptedBackup(backup.file,'cd'.repeat(32),root));
+  const restored=await verifyEncryptedBackup(backup.file,key,root);assert.equal(restored.objects,files.size);assert.equal(restored.counts.submissions,backup.counts.submissions);assert.ok(restored.counts.form_versions>0);
+ }finally{if(path.dirname(root)!==path.resolve('.data'))throw new Error('Invalid test cleanup');await rm(root,{recursive:true,force:true});}
 });
 test('local database persists across process connections',async()=>{
   await mkdir('.data',{recursive:true});const parent=path.resolve('.data'),directory=await mkdtemp(path.join(parent,'dts-persistence-'));

@@ -8,6 +8,8 @@ export interface DB extends SQL { transaction<T>(fn: (tx: SQL) => Promise<T>): P
 
 export async function database(url?: string, directory?: string): Promise<DB> {
   if (url) {
+    let connection:URL;try{connection=new URL(url);}catch{throw new Error('Invalid database connection URL.');}
+    if(!['localhost','127.0.0.1','[::1]'].includes(connection.hostname)&&connection.searchParams.get('sslmode')!=='verify-full')throw new Error('Remote database connections require sslmode=verify-full and a trusted CA certificate.');
     const pool = new pg.Pool({ connectionString: url, max: 8 });
     return { embedded: false, query: (q, v) => pool.query(q, v), close: () => pool.end(),
       async transaction(fn) {

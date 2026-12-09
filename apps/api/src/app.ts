@@ -11,8 +11,9 @@ import {rubrics} from '../../../packages/grading/rubrics.js';
 import {importInput,prepareImport,type ImportRow} from './imports.js';
 import {scanRoutes} from './scans.js';
 import {formRoutes,studentFormRoutes} from './forms.js';
+import {validateUpload} from './upload-validation.js';
 import {classRoutes,checkClassStudent,ownClass} from './classes.js';
-export type AppOptions={demo:boolean;siteId:string;secret:string;dashboard?:string;simulated?:boolean};
+export type AppOptions={demo:boolean;siteId:string;secret:string;previousSecret?:string;previousSecretExpiresAt?:number;dashboard?:string;simulated?:boolean;rateLimits?:{read:number;write:number}};
 const modules=Object.keys(rubrics);
 const submissionInput=z.object({student_id:uuid,class_id:uuid.nullish(),module_code:z.string().refine(c=>modules.includes(c)),file:z.object({name:z.string().min(1).max(160),data:z.string().min(1).max(7_000_000)})});
 async function ownSubmission(tx:SQL,actor:Actor,id:string,lock=false){
@@ -34,14 +35,11 @@ export function createApp(db:DB,storage:Store,options:AppOptions){
   app.use('/worksheet-assets',express.static(path.resolve('apps/student')));
   app.use((req,res,next)=>(req.method==='POST'&&req.path==='/v1/scan-batches'?scanJson:normalJson)(req,res,next));
   app.get('/health',(_req,res)=>res.json({status:'ok',mode:options.demo?'demo':'production'}));
-  const limits=new Map<string,{start:number;count:number}>();
   app.use('/v1',async(req,res,next)=>{
     try{
       const actor=await authenticate(db,req,options);res.locals.actor=actor;
-      const key=actor.id+':'+(req.method==='GET'?'read':'write'),now=Date.now();let entry=limits.get(key);
-      if(!entry||now-entry.start>60000){entry={start:now,count:0};limits.set(key,entry);}
-      if(++entry.count>(req.method==='GET'?240:30))throw new Problem(429,'Too many requests. Try again in a minute.');
-      if(limits.size>5000)for(const [k,v]of limits)if(now-v.start>60000)limits.delete(k);next();
+      const operation=req.method==='GET'?'read':'write',maximum=options.rateLimits?.[operation]??(operation==='read'?240:30);
+      if(!(await db.query('select app.consume_request($1,$2) as allowed',[hash(actor.id+':'+operation),maximum])).rows[0].allowed)throw new Problem(429,'Too many requests. Try again in a minute.');next();
     }catch(e){next(e);}
   });
   const route=(method:'get'|'post',url:string,permission:'read'|'submit'|'review'|'admin',fn:(tx:SQL,actor:Actor,req:Request,res:Response)=>Promise<any>)=>{
@@ -99,6 +97,7 @@ export function createApp(db:DB,storage:Store,options:AppOptions){
       if(!/^[A-Za-z0-9+/]+={0,2}$/.test(input.file.data))throw new Problem(422,'Invalid file encoding.');
       const bytes=Buffer.from(input.file.data,'base64');if(bytes.length>5*1024*1024)throw new Problem(413,'Worksheets must be 5 MB or smaller.');
       const mime=detectMime(bytes);if(!mime)throw new Problem(422,'Upload a PDF, JPEG, or PNG file.');
+      await validateUpload(bytes,mime);
       const id=randomUUID();objectKey=actor.organization_id+'/'+id+'/original';await storage.put(objectKey,bytes,mime);
       await scoped(db,actor,async tx=>{
         await tx.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[actor.organization_id]);

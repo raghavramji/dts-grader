@@ -4,6 +4,7 @@ create role dts_api login nosuperuser nobypassrls;
 create role dts_worker login nosuperuser nobypassrls;
 grant usage on schema app to dts_api,dts_worker;
 grant execute on function app.can_access(uuid) to dts_api,dts_worker;
+grant execute on function app.consume_request(text,integer) to dts_api;
 grant execute on function app.form_link(text) to dts_api;
 grant select,insert on app.form_versions,app.form_recipients to dts_api;
 grant update(token_hash,expires_at,revoked,submission_id) on app.form_recipients to dts_api;

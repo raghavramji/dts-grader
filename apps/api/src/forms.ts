@@ -31,11 +31,11 @@ export function formRoutes(app:Express,db:DB,local=true){
  }));}catch(e){next(e);}});
 }
 export function studentFormRoutes(app:Express,db:DB,simulated:boolean){
- const limits=new Map<string,{n:number;t:number}>();
  app.post('/student-api/worksheet',async(req,res,next)=>{try{
   res.set({'Cache-Control':'no-store','Referrer-Policy':'no-referrer'});
-  const token=z.string().regex(/^[a-f0-9]{64}$/).parse(req.header('x-worksheet-token')),key=hash(token),now=Date.now();
-  let rate=limits.get(key);if(!rate||now-rate.t>60000){for(const [k,v]of limits)if(now-v.t>60000)limits.delete(k);if(limits.size>=5000&&!limits.has(key))throw new Problem(429,'Try again in a minute.');rate={n:0,t:now};limits.set(key,rate);}if(++rate.n>30)throw new Problem(429,'Try again in a minute.');
+  if(!(await db.query('select app.consume_request($1,600) as allowed',[hash('student-ip:'+req.ip)])).rows[0].allowed)throw new Problem(429,'Try again in a minute.');
+  const token=z.string().regex(/^[a-f0-9]{64}$/).parse(req.header('x-worksheet-token')),key=hash(token);
+  if(!(await db.query('select app.consume_request($1,30) as allowed',[hash('student-token:'+key)])).rows[0].allowed)throw new Problem(429,'Try again in a minute.');
   const r=(await db.query('select * from app.form_link($1)',[key])).rows[0];if(!r)throw new Problem(404,'This link has expired or was revoked.');
   const actor={id:r.created_by,organization_id:r.organization_id} as Actor;
   const input=z.object({submit:z.boolean().default(false),answers:z.record(z.string(),z.union([z.string().max(12000),z.number().int().nonnegative(),z.null()])).optional()}).strict().parse(req.body);
